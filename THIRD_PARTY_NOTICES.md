@@ -42,9 +42,11 @@ is an option for a closed-source product.
 | Asset | Version | License | Location |
 |---|---:|---|---|
 | Chart.js | 4.4.8 | MIT | `backend/public/vendor/chart.umd.min.js`; license in `THIRD_PARTY_LICENSES/chart.js/LICENSE.md` |
+| MQTT.js | 5.16.1 | MIT | `backend/public/vendor/mqtt.min.js`; license in `THIRD_PARTY_LICENSES/mqtt/LICENSE.md` |
 
-Chart.js is vendored locally so the dashboard does not depend on a public CDN.
-The vendored file's SHA-384 is recorded in `backend/public/vendor/README.md`.
+Chart.js and MQTT.js are vendored locally so the dashboard does not depend on a
+public CDN. The vendored files' SHA-384 hashes are recorded in
+`backend/public/vendor/README.md`.
 
 ## Backend npm dependencies
 

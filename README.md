@@ -34,7 +34,9 @@ HYDROSYNC monitors soil moisture, tank level, temperature, and humidity, then
 controls a pump relay locally using hysteresis and a low-tank interlock. Every
 five seconds it publishes validated telemetry over MQTT. A Node.js backend
 subscribes to the device topics, validates and stores readings in SQLite, and
-streams updates to a browser dashboard over Socket.IO.
+serves history through a REST API. The browser dashboard can either use that
+backend or connect to the broker directly over secure WebSocket, which lets it
+run as a static site on Vercel.
 
 **Key capabilities**
 
@@ -46,8 +48,10 @@ streams updates to a browser dashboard over Socket.IO.
 - Strict backend validation: exact topics, 4 KiB payload cap, schema checks,
   and topic/device identity matching.
 - SQLite history with duplicate suppression for retained-message replays.
-- Realtime dashboard with freshness tracking, reconnect deduplication, local
-  Chart.js, and no CDN dependency.
+- Realtime dashboard that can connect directly to MQTT over WebSocket and run
+  as a static site (Vercel, GitHub Pages, or any file host).
+- Dashboard freshness tracking, reconnect deduplication, local Chart.js/MQTT.js,
+  and no CDN dependency.
 - **No remote pump control.** Stage 4 is monitoring-only.
 
 ## Architecture
@@ -62,9 +66,10 @@ flowchart LR
   end
 
   Publisher -->|"telemetry · status · events"| Broker[("HiveMQ public broker<br/>demonstration only")]
-  Broker --> Backend["Node.js backend<br/>validate · persist · fan-out"]
+  Broker --> Backend["Node.js backend<br/>validate · persist · REST history"]
   Backend --> DB[("SQLite")]
-  Backend -->|Socket.IO| Dashboard["Browser dashboard<br/>read-only"]
+  Broker -.->|"MQTT over WSS"| Dashboard["Browser dashboard<br/>read-only · static hosting"]
+  Backend -.->|"REST history (optional)"| Dashboard
 ```
 
 The backend never publishes commands. There is no command topic, no pump-control
@@ -76,8 +81,11 @@ subscription, and no remote-control UI.
 |---|---|
 | `Wokwi_Project_Files/` | Ready-to-import Wokwi `sketch.ino`, `diagram.json`, and `libraries.txt`. |
 | `firmware/` | ESP32 Stage 4 source and its Wokwi dependency list. |
-| `backend/` | Node.js MQTT subscriber, Express API, SQLite storage, Socket.IO, and dashboard. |
-| `backend/public/vendor/` | Locally vendored Chart.js 4.4.8. |
+| `backend/` | Node.js MQTT subscriber, Express API, SQLite storage, and dashboard. |
+| `backend/public/` | Standalone static dashboard; also served by the Express backend. |
+| `backend/vercel.json` | Forces a static Vercel deployment from `backend/public`. |
+| `backend/public/config.js` | Browser broker URL, topic root, and dashboard limits. |
+| `backend/public/vendor/` | Locally vendored Chart.js 4.4.8 and MQTT.js 5. |
 | `config/` | MQTT topic and payload contract. |
 | `documentation/` | Installation, architecture, pinout, and acceptance test plan. |
 | `THIRD_PARTY_NOTICES.md` | Reuse and licensing inventory. |
@@ -150,6 +158,26 @@ Open <http://localhost:3000>. The server binds to `0.0.0.0` by default; set
 Firmware and backend must use the same device ID. The default topic root is
 `aquaforge/hydrosync/aqua5-479928426260819969`.
 
+### 3. Deploy the dashboard to Vercel (optional)
+
+The dashboard is also a standalone static site. It connects to the broker
+directly over secure WebSocket, so Vercel does not need to run Node.js, SQLite,
+or Socket.IO.
+
+1. Import the repository at <https://vercel.com/new>.
+2. Set **Root Directory** to `backend`.
+3. Deploy. `backend/vercel.json` forces a static build from `backend/public`
+   and overrides any previously detected Express preset.
+4. Open the generated `.vercel.app` domain.
+
+The Vercel deployment is read-only and keeps live samples in browser memory.
+For SQLite-backed history, run the full backend above or host it on a
+long-running service. Vercel Functions are not a suitable host for the
+persistent MQTT subscriber, the SQLite file, or a Socket.IO server.
+
+If the broker or topic changes, update `backend/public/config.js`. The CSP in
+`backend/vercel.json` must allow the same WebSocket origin.
+
 ## Configuration
 
 Backend settings are read from `backend/.env`.
@@ -166,6 +194,17 @@ Backend settings are read from `backend/.env`.
 
 `backend/.env`, `node_modules/`, and runtime database files are intentionally
 excluded from version control.
+
+The static dashboard is configured separately in `backend/public/config.js`:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `brokerUrl` | `wss://broker.hivemq.com:8884/mqtt` | Browser MQTT WebSocket URL. Use `wss://` on HTTPS sites. |
+| `topicRoot` | `aquaforge/hydrosync/aqua5-479928426260819969` | Exact telemetry/status/event prefix. |
+| `staleAfterSeconds` | `20` | Age after which the dashboard marks data stale. |
+| `historyLimit` | `60` | Chart samples retained in the browser. |
+| `eventsLimit` | `30` | Event rows retained in the browser. |
+| `apiEnabled` | `"auto"` | Probe the same-origin backend history API on localhost only; set `true` when self-hosting the backend on another host. |
 
 ## MQTT contract
 
@@ -236,25 +275,37 @@ API responses are sent with `Cache-Control: no-store` and are rate-limited to
 ## Dashboard behaviour
 
 - Displays soil, tank, temperature, humidity, pump, mode, and interlock state.
-- Marks data **stale** when the stored `received_at` age exceeds
-  `STALE_AFTER_SECONDS`, rather than presenting an old row as live.
-- Shows **DEVICE ONLINE**, **DEVICE STALE**, or **BROKER OFFLINE** based on
-  status freshness and broker connectivity.
-- Keeps the latest 60 chart samples and deduplicates live messages and history
-  by database ID after reconnects.
+- Connects directly to the broker over secure WebSocket (`wss://`), so the same
+  page works when served by Express or hosted statically on Vercel.
+- Uses retained telemetry and status to show the last known sample immediately,
+  then switches to **DEVICE ONLINE** on live messages.
+- Shows **DEVICE OFFLINE**, **LAST KNOWN**, **DEVICE STALE**, or
+  **BROKER OFFLINE** based on status and freshness rather than presenting old
+  data as live.
+- Keeps the latest 60 chart samples and deduplicates retained replays and
+  backend history by device uptime, normalizing SQLite `1/0` flags.
+- Optionally loads SQLite-backed history/events from the same-origin REST API
+  on localhost. Static deployments skip that probe and accumulate live samples
+  in browser memory.
 - Colours health rows teal for healthy, red for failed, and amber for unknown.
-- Loads Chart.js from `/vendor/chart.umd.min.js`; no CDN access is required.
-- Enforces a strict Content Security Policy through Helmet.
+- Loads Chart.js and MQTT.js from `/vendor/`; no CDN access is required.
+- Enforces a strict Content Security Policy through Helmet locally and through
+  `backend/vercel.json` on Vercel. The policy allows only the configured
+  broker origin plus the MQTT.js blob worker.
 
 ## Security and deployment notes
 
 - The public HiveMQ broker is unauthenticated and shared. Use it only for
   **synthetic Wokwi demonstration data**; topic names are public.
 - A production deployment requires a private broker with TLS, authentication,
-  and per-device ACLs.
+  and per-device ACLs. Update `backend/public/config.js` and both CSP
+  definitions if the broker origin changes.
 - The backend binds to all interfaces by default. Set `HOST=127.0.0.1` when the
   dashboard should be reachable only from the local machine.
-- Never commit `.env` files, credentials, or runtime databases.
+- Vercel hosts the dashboard as static files only. It does not run the MQTT
+  subscriber or persist SQLite; use a long-running host for the full backend.
+- Never commit `.env` files, credentials, or runtime databases. The values in
+  `backend/public/config.js` are public by design.
 - Stage 4 intentionally exposes no actuation path to the network.
 
 ## Testing and validation
@@ -272,6 +323,9 @@ Status of the current package:
 - **Verified:** SQLite ingestion, REST endpoints, MQTT ingestion, topic/device
   mismatch rejection, oversized-payload rejection, restart deduplication, and
   dashboard rendering without console errors.
+- **Verified locally:** static dashboard over MQTT WSS (retained and live data),
+  optional backend history, and the Content Security Policy including the
+  MQTT.js blob worker.
 - **Verified:** `Wokwi_Project_Files/sketch.ino` is byte-identical to
   `firmware/AquaForge_HYDROSYNC_Stage4.ino`.
 - **Pending (user environment):** Wokwi compilation and the final end-to-end
@@ -300,6 +354,7 @@ licenses:
 | Component | License |
 |---|---|
 | Chart.js 4.4.8 | MIT |
+| MQTT.js 5.16.1 | MIT |
 | DHTesp | GPL-3.0 |
 | PubSubClient | MIT |
 | ArduinoJson | MIT |

@@ -27,6 +27,9 @@ app.use(helmet({
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       connectSrc: ["'self'", "ws:", "wss:"],
+      // MQTT.js uses a blob worker to keep its keepalive timer accurate when
+      // the tab is backgrounded. Without worker-src, script-src blocks it.
+      workerSrc: ["'self'", "blob:"],
       imgSrc: ["'self'", "data:"]
     }
   }

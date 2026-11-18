@@ -39,6 +39,15 @@ place is enough. Change `MQTT_TOPIC_ROOT` and `DEVICE_ID` in `.env` to match.
 The public HiveMQ broker is shared and unauthenticated; use only synthetic Wokwi data. Production requires private MQTT, TLS, authentication and ACLs.
 
 ## Dashboard assets
-Chart.js 4.4.8 is vendored at `backend/public/vendor/chart.umd.min.js` and served
-locally. No CDN access is required. See `backend/public/vendor/README.md` for the
-source URL, hash and license.
+Chart.js 4.4.8 and MQTT.js 5 are vendored under `backend/public/vendor/` and
+served locally. No CDN access is required. See `backend/public/vendor/README.md`
+for the Chart.js source URL, hash and license.
+
+## Static dashboard / Vercel
+`backend/public/` is a standalone dashboard. It connects to the broker over
+`wss://broker.hivemq.com:8884/mqtt`, configured in
+`backend/public/config.js`. `backend/vercel.json` builds this folder as a
+static site and disables the Express preset. On Vercel, live samples are kept in
+browser memory; SQLite history is only available from the Express backend on a
+long-running host. The CSP allows the configured broker origin and the
+MQTT.js blob worker; update it if the broker changes.
